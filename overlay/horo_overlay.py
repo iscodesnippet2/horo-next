@@ -45,6 +45,8 @@ REQUIRED_PYTHONS = ("3.12",)
 # Asset directories at the repo root, outside any Python package — absent from
 # a wheel built with upstream's config.
 ASSETS = ["skills", "optional-skills", "optional-mcps", "locales"]
+# Bundled when upstream has them: optional-mcps/ is gone since v1.0.
+OPTIONAL_ASSETS = {"optional-mcps"}
 
 failures: list[str] = []
 
@@ -361,11 +363,14 @@ if bundle.exists():
 for name in ASSETS:
     src = ROOT / name
     if not src.is_dir():
-        fail(f"asset dir missing upstream: {name}/")
+        if name in OPTIONAL_ASSETS:
+            ok(f"asset dir absent upstream (optional): {name}/")
+        else:
+            fail(f"asset dir missing upstream: {name}/")
         continue
     # LICENSE files travel with each skill: several are third-party MIT.
     shutil.copytree(src, bundle / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-ok(f"bundled {len(ASSETS)} asset dirs into hermes_cli/_bundled/")
+ok(f"bundled {sum((bundle / n).is_dir() for n in ASSETS)} asset dirs into hermes_cli/_bundled/")
 # web_dist/ and tui_dist/ are the prebuilt dashboard and TUI, written by
 # build_frontends.py before the wheel is built. Upstream already looks for them
 # there; they are .gitignored build output, so its config never packaged them.
@@ -388,10 +393,14 @@ edit("hermes_constants.py",
         return bundled
     return default if default is not None else get_hermes_home() / subdir''')
 
-edit("agent/i18n.py",
-     '    return Path(__file__).resolve().parent.parent / "locales"\n',
-     '''    source = Path(__file__).resolve().parent.parent / "locales"
-    if source.is_dir():
+# Since v1.0 the locale dir comes from project_root_str() (and a
+# HERMES_BUNDLED_LOCALES override for sealed packaging).
+_i18n_old = ('    return Path(__file__).resolve().parent.parent / "locales"\n'
+             if '    return Path(__file__).resolve().parent.parent / "locales"\n'
+             in (ROOT / "agent" / "i18n.py").read_text(encoding="utf-8")
+             else '    return Path(project_root_str()) / "locales"\n')
+edit("agent/i18n.py", _i18n_old,
+     _i18n_old.replace("    return ", "    source = ", 1) + '''    if source.is_dir():
         return source
     # Installed from a wheel: locales ship inside hermes_cli/_bundled/.
     return Path(__file__).resolve().parent.parent / "hermes_cli" / "_bundled" / "locales"
@@ -402,12 +411,17 @@ edit("agent/i18n.py",
 # back to $HERMES_HOME/hermes-agent — the checkout a source install leaves
 # behind. Anyone moving from a source install to pip has one. The banner would
 # then report that checkout's commits as this install's.
+# Since v1.0 the running code's location comes from project_root_str().
+_repo = ("Path(__file__).parent.parent.resolve()"
+         if "    repo_dir = Path(__file__).parent.parent.resolve()\n"
+         in (ROOT / "hermes_cli" / "banner.py").read_text(encoding="utf-8")
+         else "Path(project_root_str())")
 edit("hermes_cli/banner.py",
-     '''    repo_dir = Path(__file__).parent.parent.resolve()
+     f'''    repo_dir = {_repo}
     if not (repo_dir / ".git").exists():
         repo_dir = get_hermes_home() / "hermes-agent"
     return repo_dir if (repo_dir / ".git").exists() else None''',
-     '''    repo_dir = Path(__file__).parent.parent.resolve()
+     f'''    repo_dir = {_repo}
     # horo-next: a package install has no checkout of its own; a git repo in
     # $HERMES_HOME belongs to some other install and must not be reported as ours.
     return repo_dir if (repo_dir / ".git").exists() else None''')

@@ -1,33 +1,37 @@
-"""Build the dashboard and TUI front ends into the package before the wheel.
+"""Build the dashboard front end into the package before the wheel.
 
     python overlay/build_frontends.py <upstream-checkout> [--notes FILE]
 
-Both are TypeScript projects. A source install builds them on the user's
-machine with npm the first time they are used; a wheel has no source to build
-from, so `hermes dashboard` would exit and the dashboard's Chat tab and
-`hermes --tui` would have nothing to run. Upstream already looks for prebuilt
-copies in the two places used here — hermes_cli/web_dist/ and
-hermes_cli/tui_dist/entry.js — which is where its own Nix and Docker builds put
-them.
+The dashboard is a TypeScript project. A source install builds it on the
+user's machine the first time it is used; a wheel has no source to build from,
+so `hermes dashboard` would exit. Upstream already looks for a prebuilt copy
+in hermes_cli/web_dist/ — where its own Nix and Docker builds put it.
 
-The result is that the air-gapped machine never runs npm for these: the
-dashboard needs nothing but the [web] extra, and the TUI needs only a `node`
-binary (the bundle is self-contained).
+The result is that the air-gapped machine never runs a JavaScript package
+manager: the dashboard needs nothing but the [web] extra.
+
+Since v0.23.1 upstream's monorepo is a pnpm workspace (pnpm-lock.yaml,
+pnpm-workspace.yaml) and refuses npm outright. Older tags, on npm, are built
+by the tooling at the horo-v0.23 tag of this repository.
 
 Security, in the same spirit as security_bump.py for Python:
 
 * Packages with a published advisory are raised to the nearest fixed version
-  in the same major, if that version is past upstream's npm cooldown
-  (.npmrc min-release-age=14). Upstream's own pins and overrides are edited in
-  place; anything else gets a root override.
+  in the same major, if that version is past upstream's cooldown
+  (pnpm-workspace.yaml minimumReleaseAge, 14 days). Upstream's own overrides
+  and exact pins are edited in place; anything else gets a new override.
 * A front end that still carries an advisory afterwards is NOT bundled. The
-  wheel ships without it — exactly as before this script existed — and the
-  release notes say why. Whether a package reaches a bundle is read from the
-  build output (the same source as the SBOM), not assumed from the dependency
-  tree, so a package tree-shaken out does not cost a front end.
+  wheel ships without it and the release notes say why. Whether a package
+  reaches a bundle is read from the build output (the same source as the
+  SBOM), not assumed from the dependency tree, so a package tree-shaken out
+  does not cost a front end.
 
-npm runs with --ignore-scripts: install scripts are where npm supply-chain
-attacks execute, and neither build needs one.
+Only the workspaces a bundled front end builds from — and the root, whose
+tools build them — are installed, audited and raised. The Desktop app's and
+the test suite's dependencies never reach the wheel.
+
+pnpm runs with --ignore-scripts: install scripts are where npm-registry
+supply-chain attacks execute, and the dashboard build needs none.
 
 Writes the bundled front ends to horo-build.json ("frontends") so the verify
 step checks each one is present — and each dropped one absent.
@@ -49,43 +53,115 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sbom  # noqa: E402
 import sonatype  # noqa: E402
 
-# name in horo-build.json → (npm workspace, packaged directory)
+# name in horo-build.json → (pnpm workspace directory, packaged directory)
 # The TUI ("tui": ("ui-tui", "tui_dist")) is not built: the site uses the
 # classic CLI and horo-webui, never `hermes --tui` or the dashboard's Chat tab
 # (which runs the TUI). Leaving it out drops its npm tree from every audit.
 FRONTENDS = {"dashboard": ("web", "web_dist")}
-# Upstream's .npmrc: min-release-age=14. A fix newer than that is reported, not taken.
+# Upstream's pnpm-workspace.yaml: minimumReleaseAge 20160 minutes. A fix newer
+# than that is reported, not taken (pnpm would refuse to lock it anyway).
 COOLDOWN_DAYS = 14
 # Moves past a major line with no fix, each checked by hand. Sonatype flags
 # undici 6.29.1, the last 6.x (CVE-2026-84947). The TUI imports only its
 # WebSocket, as a fallback for runtimes without a global one; 7.x exports the
 # same class. (manifest, package, major it leaves, version)
 MAJOR_MOVES = [("ui-tui/package.json", "undici", 6, "7.30.1")]
-# Package manifests whose pins a bump may edit: the root and every workspace a
-# front end builds from (web imports apps/shared).
-# npm 11: npm 10's resolver crashes ("reading 'edgesOut'") re-locking this
-# monorepo after a pin moves (vitest 4.1.10 → 4.1.11). Upstream's engines allow
-# npm <11.10 || >=11.17. Override like HORO_UV, e.g. HORO_NPM="npx -y npm@11.21.0".
+# `npm view` only, to list release dates: it reads the registry and builds no
+# dependency tree, which upstream's .npmrc refuses.
 NPM = shlex.split(os.environ.get("HORO_NPM", "npm"))
 
 
-def manifests(root: Path) -> list[str]:
-    """The root and every workspace package.json. A pin has to move in all of
-    them together: one lock serves the whole monorepo, and two workspaces
-    pinning different versions of a package with exact-version peers (vitest)
-    cannot be resolved."""
-    globs = json.loads((root / "package.json").read_text(encoding="utf-8")).get("workspaces", [])
-    out = ["package.json"]
-    for g in globs:
-        for d in sorted(root.glob(g)):
-            if (d / "package.json").is_file():
-                out.append(str((d / "package.json").relative_to(root)))
-    return out
+def pnpm_cmd(root: Path) -> list[str]:
+    """HORO_PNPM, else the pnpm upstream pins in pm/lock.json (its preinstall
+    refuses any other), fetched by npx."""
+    if os.environ.get("HORO_PNPM"):
+        return shlex.split(os.environ["HORO_PNPM"])
+    version = json.loads((root / "pm" / "lock.json").read_text(encoding="utf-8"))["packages"]["pnpm"]["version"]
+    return ["npx", "-y", f"pnpm@{version}"]
+
+
+PNPM: list[str] = []
 
 
 def run(cmd: list[str], cwd: Path) -> None:
     print(f"[frontends] $ {' '.join(cmd)}  (in {cwd.name}/)", flush=True)
     subprocess.run(cmd, cwd=cwd, check=True)
+
+
+# ── the workspace ───────────────────────────────────────────────────────────
+WORKSPACE = "pnpm-workspace.yaml"
+
+
+def yaml_block(lines: list[str], key: str) -> tuple[int, int]:
+    """[start, end) of the lines under a top-level `key:` in a flat YAML
+    file such as pnpm-workspace.yaml; (-1, -1) when absent."""
+    try:
+        start = lines.index(f"{key}:") + 1
+    except ValueError:
+        return -1, -1
+    end = start
+    while end < len(lines) and (not lines[end].strip() or lines[end].startswith((" ", "#"))):
+        end += 1
+    return start, end
+
+
+def workspace_dirs(root: Path) -> dict[str, str]:
+    """{package name: directory} for every workspace package."""
+    lines = (root / WORKSPACE).read_text(encoding="utf-8").splitlines()
+    start, end = yaml_block(lines, "packages")
+    out = {}
+    for ln in lines[start:end]:
+        m = re.fullmatch(r"\s+-\s+['\"]?([^'\"#]+?)['\"]?\s*(#.*)?", ln)
+        if not m:
+            continue
+        for d in sorted(root.glob(m.group(1))):
+            if (d / "package.json").is_file():
+                name = json.loads((d / "package.json").read_text(encoding="utf-8")).get("name")
+                out[name] = str(d.relative_to(root))
+    return out
+
+
+def built_dirs(root: Path) -> list[str]:
+    """The front ends' workspaces and every workspace they depend on."""
+    by_name = workspace_dirs(root)
+    todo = [ws for ws, _ in FRONTENDS.values()]
+    seen: list[str] = []
+    while todo:
+        d = todo.pop()
+        if d in seen:
+            continue
+        seen.append(d)
+        pj = json.loads((root / d / "package.json").read_text(encoding="utf-8"))
+        for section in ("dependencies", "devDependencies", "optionalDependencies"):
+            for name, spec in pj.get(section, {}).items():
+                if str(spec).startswith("workspace:") and name in by_name:
+                    todo.append(by_name[name])
+    return sorted(seen)
+
+
+def importers(root: Path) -> set[str]:
+    """pnpm audit's path prefix for each installed project: `.` for the root,
+    the directory with `/` as `__` for a workspace."""
+    return {"."} | {d.replace("/", "__") for d in built_dirs(root)}
+
+
+def manifests(root: Path) -> list[str]:
+    """The root and the built workspaces' package.json: the manifests whose
+    exact pins a bump may move."""
+    return ["package.json"] + [f"{d}/package.json" for d in built_dirs(root)]
+
+
+def install(root: Path, locked: bool) -> None:
+    """Install the front ends' workspaces and their workspace dependencies
+    from the lock. With `locked` false, first re-resolve the lock for the whole
+    workspace — the lock serves every project, a filtered resolution only part."""
+    if not locked:
+        run([*PNPM, "install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], root)
+    # By package name: `<name>...` is the project and the workspace projects
+    # it depends on (web's type-check reaches into apps/shared).
+    names = {d: n for n, d in workspace_dirs(root).items()}
+    filters = [a for ws, _ in FRONTENDS.values() for a in ("--filter", f"{names[ws]}...")]
+    run([*PNPM, "install", "--frozen-lockfile", "--ignore-scripts", *filters], root)
 
 
 # ── semver, just enough for npm advisory ranges ─────────────────────────────
@@ -95,7 +171,7 @@ def vtuple(v: str) -> tuple[int, ...] | None:
 
 
 def satisfies(version: str, rng: str) -> bool:
-    """npm range as printed by npm audit: `||` of space-separated comparators,
+    """npm range as printed by an audit: `||` of space-separated comparators,
     or `a - b`. Unknown syntax counts as affected — fail closed."""
     v = vtuple(version)
     if v is None:
@@ -121,62 +197,68 @@ def satisfies(version: str, rng: str) -> bool:
 
 # ── audit and bump ──────────────────────────────────────────────────────────
 def locked_versions(root: Path, name: str) -> set[str]:
-    pkgs = json.loads((root / "package-lock.json").read_text(encoding="utf-8")).get("packages", {})
-    return {v["version"] for k, v in pkgs.items()
-            if k.endswith("node_modules/" + name) and isinstance(v, dict) and "version" in v}
+    return {v for (n, v) in sbom.pnpm_lock(root) if n == name}
 
 
 def relock(root: Path, names: set[str]) -> None:
-    """Move these packages in the lock to what the edited pins and overrides
-    now allow. A plain `npm install` keeps a locked version an edited override
-    no longer allows and reports "up to date". Deleting the entries first, the
-    earlier approach, lost source-map-js entirely: npm did not re-add a package
-    whose only change was a new `name@^N` override, and the dashboard build then
-    failed to find it. `npm update <names>` re-resolves exactly these, every
-    copy (undici also sits under node-gyp)."""
-    run([*NPM, "update", *sorted(names), "--package-lock-only", "--ignore-scripts",
-         "--no-audit", "--no-fund"], root)
+    """Re-resolve the lock after overrides or pins moved, then move these
+    packages to what the edited overrides now allow: an install keeps a
+    locked version that still satisfies a package's own range."""
+    run([*PNPM, "install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], root)
+    run([*PNPM, "update", "--recursive", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts",
+         *sorted(names)], root)
 
 
-def audit(root: Path, workspace: str, dev: bool = False) -> dict:
+def audit(root: Path, dev: bool = False) -> dict:
     """{package: {"installed": [...], "ranges": [...], "advisories": [...]}} for
-    one workspace: runtime dependencies, or with `dev` the build and test
-    tools too."""
-    cmd = [*NPM, "audit", "--json", f"--workspace={workspace}"] + ([] if dev else ["--omit=dev"])
+    the built projects: runtime dependencies, or with `dev` the build and test
+    tools too. pnpm audits the whole lock; findings reached only from other
+    projects (the Desktop app, the test suite) are left out."""
+    cmd = [*PNPM, "audit", "--json"] + ([] if dev else ["--prod"])
     r = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
     try:
-        vulns = json.loads(r.stdout)["vulnerabilities"]
+        advisories = json.loads(r.stdout)["advisories"]
     except (ValueError, KeyError):
-        sys.exit(f"[frontends] npm audit for {workspace} produced no report "
+        sys.exit(f"[frontends] pnpm audit produced no report "
                  f"(exit {r.returncode}): {(r.stderr or r.stdout).strip()[:300]}")
+    ours = importers(root)
+    out: dict[str, dict] = {}
+    for a in advisories.values():
+        findings = [f for f in a.get("findings", [])
+                    if any(p.split(">", 1)[0] in ours for p in f.get("paths", []))]
+        if not findings:
+            continue
+        name = a["module_name"]
+        g = out.setdefault(name, {"installed": [], "ranges": [], "advisories": []})
+        g["installed"] = sorted({*g["installed"], *(f["version"] for f in findings)})
+        g["ranges"] = sorted({*g["ranges"], a["vulnerable_versions"]})
+        g["advisories"].append(f"{a.get('severity')} {a.get('github_advisory_id') or a.get('id')} "
+                               f"{a.get('title', '')}")
+    return out
+
+
+def installed_packages(root: Path) -> dict[str, tuple[str, str]]:
+    """{purl: (name, version)} for every package pnpm installed: the entries of
+    node_modules/.pnpm, named `<name with / as +>@<version>[_<peers>]`."""
     out = {}
-    for name, v in vulns.items():
-        advisories = [x for x in v.get("via", []) if isinstance(x, dict)]
-        if not advisories:
-            continue  # only flagged because it depends on a flagged package
-        # From the lock, not audit's "nodes": those list one copy, and a
-        # package installed in two majors (undici 6 for the TUI, 7 for jsdom)
-        # would have the other one missed.
-        installed = locked_versions(root, name)
-        out[name] = {"installed": sorted(installed), "ranges": [a["range"] for a in advisories],
-                     "advisories": [f"{a.get('severity')} {a.get('url', '').rsplit('/', 1)[-1]} "
-                                    f"{a.get('title', '')}" for a in advisories]}
+    store = root / "node_modules" / ".pnpm"
+    for d in store.iterdir() if store.is_dir() else []:
+        m = re.fullmatch(r"(@[^+@]+\+[^@]+|[^@]+)@([^_()]+)(_.*)?", d.name)
+        if not m or not d.is_dir():
+            continue
+        name = m.group(1).replace("+", "/", 1) if m.group(1).startswith("@") else m.group(1)
+        out[sonatype.npm_purl(name, m.group(2))] = (name, m.group(2))
     return out
 
 
 def sonatype_findings(root: Path) -> dict:
     """Sonatype's advisories on every npm package this build installed, in the
-    same shape as audit(). npm audit reads GitHub's global advisory database;
+    same shape as audit(). pnpm audit reads GitHub's global advisory database;
     undici's October advisories were in Sonatype's data before that, and the
     mirror judges by Sonatype's."""
     if not sonatype.available():
         return {}
-    lock = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))["packages"]
-    inst: dict[str, tuple[str, str]] = {}
-    for k, v in lock.items():
-        if "node_modules/" in k and not v.get("link") and "version" in v and (root / k).is_dir():
-            name = v.get("name") or k.rsplit("node_modules/", 1)[1]
-            inst[sonatype.npm_purl(name, v["version"])] = (name, v["version"])
+    inst = installed_packages(root)
     out: dict[str, dict] = {}
     for purl, vulns in sonatype.report(list(inst)).items():
         if vulns:
@@ -195,10 +277,10 @@ def nearest_fix(name: str, installed: str, ranges: list[str],
     reports clean. Returns (version, note): the note says why there is no
     version, or — when only a partial step exists — what still remains.
 
-    No Sonatype-clean release past the cooldown, but one that clears npm
+    No Sonatype-clean release past the cooldown, but one that clears pnpm
     audit's advisories: that one is returned, with a note. Raising part of the
-    way keeps the front end's npm audit clean (so it stays bundled); the
-    release gate (sonatype_check.py) still holds the release on what remains."""
+    way keeps the front end's audit clean (so it stays bundled); the release
+    gate (sonatype_check.py) still holds the release on what remains."""
     r = subprocess.run([*NPM, "view", name, "time", "--json"], capture_output=True, text=True)
     try:
         times = json.loads(r.stdout)
@@ -236,30 +318,45 @@ def major_of(spec: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def set_override(root: Path, key: str | None, name: str, major: int, version: str) -> list[str]:
+    """In pnpm-workspace.yaml's `overrides:`, point every entry for this major
+    of `name` (`name` or `name@^major`; never a `parent>child` selector) at
+    `version`. With `key`, add that entry when none matched. Returns the keys
+    written."""
+    path = root / WORKSPACE
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start, end = yaml_block(lines, "overrides")
+    written = []
+    for i in range(max(start, 0), max(end, 0)):
+        m = re.fullmatch(r"(\s+)(['\"]?)([^'\"#:]+)\2:\s*['\"]?([^'\"#\s]+)['\"]?\s*(#.*)?", lines[i])
+        if not m or ">" in m.group(3):
+            continue
+        k, val = m.group(3), m.group(4)
+        if (k == name and major_of(val) == major) or \
+           (k.startswith(name + "@") and major_of(k[len(name) + 1:]) == major):
+            lines[i] = f"{m.group(1)}{m.group(2)}{k}{m.group(2)}: {version}"
+            written.append(k)
+    if not written and key:
+        entry = f"  '{key}': {version}"
+        if start < 0:
+            lines += ["", "overrides:", entry]
+        else:
+            lines.insert(end, entry)
+        written.append(key)
+    if written:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return written
+
+
 def pin(root: Path, name: str, major: int, version: str, allow_new: bool) -> str | None:
     """Raise the `major` line of `name` to `version`, where upstream already
-    controls it: root overrides (`name` or `name@^major`, as upstream writes
-    them for packages installed in two majors) and exact pins in the front
-    ends' manifests. Other majors of the same package are left alone — the
-    TUI uses undici 6 while jsdom pulls undici 7.
+    controls it: overrides in pnpm-workspace.yaml (`name` or `name@^major`, as
+    upstream writes them for packages installed in two majors) and exact pins
+    in the built manifests. Other majors of the same package are left alone.
 
-    Only when upstream controls nothing for it, and `allow_new`, is a root
+    Only when upstream controls nothing for it, and `allow_new`, is an
     override `name@^major` added. Returns how it was raised, or None."""
-    edited = []
-    rootpj = root / "package.json"
-    data = json.loads(rootpj.read_text(encoding="utf-8"))
-    ov = data.get("overrides", {})
-    for key, val in list(ov.items()):
-        if not isinstance(val, str):
-            continue
-        if key == name and major_of(val) == major:
-            ov[key] = version
-            edited.append(f"override {key}")
-        elif key.startswith(name + "@") and major_of(key[len(name) + 1:]) == major:
-            ov[key] = version
-            edited.append(f"override {key}")
-    if edited:
-        rootpj.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    edited = [f"override {k}" for k in set_override(root, None, name, major, version)]
     for rel in manifests(root):
         pj = root / rel
         if not pj.is_file():
@@ -274,18 +371,14 @@ def pin(root: Path, name: str, major: int, version: str, allow_new: bool) -> str
             edited.append(f"pin in {rel}")
     if edited:
         # A pin alone is not enough for a package other packages peer-depend
-        # on: vite's `^8` peers let npm reach for 8.3.5 and fail to resolve
-        # against the exact pins. A matching override holds every copy.
+        # on: a peer range lets the resolver reach past the exact pins. A
+        # matching override holds every copy.
         if not any(e.startswith("override") for e in edited):
-            data = json.loads(rootpj.read_text(encoding="utf-8"))
-            data.setdefault("overrides", {})[f"{name}@^{major}"] = version
-            rootpj.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            set_override(root, f"{name}@^{major}", name, major, version)
         return ", ".join(edited)
     if not allow_new:
         return None
-    data = json.loads(rootpj.read_text(encoding="utf-8"))
-    data.setdefault("overrides", {})[f"{name}@^{major}"] = version
-    rootpj.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    set_override(root, f"{name}@^{major}", name, major, version)
     return f"new override {name}@^{major}"
 
 
@@ -293,9 +386,9 @@ def move_majors(root: Path) -> list[str]:
     """Apply MAJOR_MOVES to the manifests and re-lock. Fails closed on a pin
     that is not the one checked, so a new upstream release is looked at again."""
     notes = []
-    built = {ws for ws, _ in FRONTENDS.values()}
+    built = set(built_dirs(root))
     for rel, name, major, version in MAJOR_MOVES:
-        if rel.split("/")[0] not in built:
+        if rel.rsplit("/", 1)[0] not in built:
             continue
         pj = root / rel
         d = json.loads(pj.read_text(encoding="utf-8"))
@@ -304,47 +397,29 @@ def move_majors(root: Path) -> list[str]:
             sys.exit(f"[frontends] {rel}: expected {name} {major}.x, found {old}")
         d["dependencies"][name] = version
         pj.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
-        # Upstream's `name@^N` override for the new major must agree, or npm
-        # refuses the direct dependency (EOVERRIDE).
-        pin(root, name, major_of(version), version, allow_new=False)
+        # Upstream's `name@^N` override for the new major must agree.
+        set_override(root, None, name, major_of(version), version)
         notes.append(f"- {name} {old} → {version} in {rel}: major raise, no fixed release in {major}.x")
     if notes:
-        run([*NPM, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], root)
+        run([*PNPM, "install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], root)
     return notes
 
 
-def install(root: Path, locked: bool) -> None:
-    workspaces = [f"--workspace={w}" for w, _ in FRONTENDS.values()]
-    if not locked:
-        # Re-resolve the lock for the whole monorepo first, then install from
-        # it: a workspace-filtered `npm install` resolves only part of the tree.
-        run([*NPM, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], root)
-    run([*NPM, "ci", "--ignore-scripts", "--no-audit", "--no-fund",
-         "--include-workspace-root=false", *workspaces], root)
-
-
 def bump(root: Path) -> list[str]:
-    """Raise everything installed, build and test tools included. Those never
-    reach the wheel, but they run in the build — and the goal is no known
-    advisory anywhere in the pipeline. Whether a front end is bundled is still
-    decided by its runtime dependencies alone (see main).
+    """Raise everything the built projects install, build tools included.
+    Those never reach the wheel, but they run in the build — and the goal is
+    no known advisory anywhere in the pipeline. Whether a front end is bundled
+    is still decided by its runtime dependencies alone (see main).
 
-    Two rounds. The first only moves pins and overrides upstream already has;
-    raising a parent often fixes its children (vitest brings @vitest/mocker),
-    and an override that fights a parent's exact pin breaks npm's resolver.
-    The second adds overrides for whatever is still flagged."""
+    Two rounds. The first only moves overrides and pins upstream already has;
+    raising a parent often fixes its children, and an override that fights a
+    parent's exact pin breaks the resolver. The second adds overrides for
+    whatever is still flagged."""
     notes, unfixed = [], {}
     for allow_new in (False, True):
-        findings: dict[str, dict] = {}
-        for ws, _ in FRONTENDS.values():
-            for name, f in audit(root, ws, dev=True).items():
-                # Merge: each workspace reports only the ranges for the copy it
-                # reaches — undici's 6.x ranges appear only under ui-tui.
-                g = findings.setdefault(name, {**f, "ranges": [], "advisories": []})
-                g["ranges"] = sorted({*g["ranges"], *f["ranges"]})
-                g["advisories"] = list(dict.fromkeys(g["advisories"] + f["advisories"]))
+        findings = audit(root, dev=True)
         for name, f in sonatype_findings(root).items():
-            g = findings.setdefault(name, {"installed": locked_versions(root, name), "ranges": [],
+            g = findings.setdefault(name, {"installed": sorted(locked_versions(root, name)), "ranges": [],
                                            "advisories": []})
             g["advisories"] = g["advisories"] + f["advisories"]
             g["sonatype"] = f["sonatype"]
@@ -371,7 +446,6 @@ def bump(root: Path) -> list[str]:
                 elif not fix:
                     unfixed[f"{name} {installed}"] = why
         if changed:
-            run([*NPM, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], root)
             relock(root, changed)
             # Fail closed: a raised line must be locked at its fix and nothing
             # older, and no raised package may have vanished from the lock.
@@ -390,13 +464,14 @@ def build(root: Path, name: str) -> Path:
     if name == "dashboard":
         out = pkg / "web_dist"
         shutil.rmtree(out, ignore_errors=True)
-        # vite writes to hermes_cli/web_dist (web/vite.config.ts outDir).
-        run(["node", "../node_modules/typescript/bin/tsc", "-b"], root / "web")
-        # `hidden` sourcemaps: the shipped JS is byte-identical to a plain build
-        # (no sourceMappingURL comment). The maps list every module in the
-        # bundle — what sbom.py reads to name the npm packages inside it — and
-        # are moved out of the package so they never ship.
-        run(["node", "../node_modules/vite/bin/vite.js", "build", "--sourcemap", "hidden"], root / "web")
+        # What upstream's scripts/build/web.mjs does — type-check, then vite
+        # into hermes_cli/web_dist (web/vite.config.ts outDir) — with one
+        # change it has no option for: `hidden` sourcemaps. The shipped JS is
+        # byte-identical to a plain build (no sourceMappingURL comment). The
+        # maps list every module in the bundle — what sbom.py reads to name the
+        # npm packages inside it — and are moved out so they never ship.
+        run(["node", "node_modules/typescript/bin/tsc", "-b"], root / "web")
+        run(["node", "node_modules/vite/bin/vite.js", "build", "--sourcemap", "hidden"], root / "web")
         if not (out / "index.html").is_file():
             sys.exit(f"[frontends] dashboard build produced no {out}/index.html")
         maps = root / ".horo-sourcemaps" / "web"
@@ -409,8 +484,7 @@ def build(root: Path, name: str) -> Path:
         return out
     # TUI: esbuild writes one self-contained ui-tui/dist/entry.js. Since v0.22
     # the compiler is scripts/build/tui.mjs; run bare, it writes the same file.
-    script = "scripts/build/tui.mjs" if (root / "scripts" / "build" / "tui.mjs").is_file() else "ui-tui/scripts/build.mjs"
-    run(["node", script], root)
+    run(["node", "scripts/build/tui.mjs"], root)
     entry = root / "ui-tui" / "dist" / "entry.js"
     if not entry.is_file():
         sys.exit(f"[frontends] TUI build produced no {entry}")
@@ -434,31 +508,37 @@ def bundled_flagged(root: Path, frontend: str, flagged: dict) -> set[str]:
 
 
 def main() -> int:
+    global PNPM
     ap = argparse.ArgumentParser()
     ap.add_argument("checkout", type=Path)
     ap.add_argument("--notes", type=Path)
     args = ap.parse_args()
     root = args.checkout.resolve()
 
-    if not shutil.which(NPM[0]) or not shutil.which("node"):
-        sys.exit("[frontends] node and npm are required")
+    if not (root / "pnpm-lock.yaml").is_file():
+        sys.exit("[frontends] no pnpm-lock.yaml: upstream before v0.23.1 builds with npm — "
+                 "use the tooling on this repository's horo-v0.23 branch")
+    PNPM = pnpm_cmd(root)
+    if not shutil.which(PNPM[0]) or not shutil.which("node"):
+        sys.exit("[frontends] node and pnpm (or npx) are required")
 
     moved = move_majors(root)
     install(root, locked=True)
     notes = ["", "## Front ends", "",
              "The dashboard is prebuilt into the wheel; the target machine does not "
-             "run npm for it. A front end whose dependencies still carry an advisory "
-             "after raising them is left out. The terminal UI is not built: "
-             "`hermes --tui` and the dashboard's Chat tab, which runs it, are not available.", ""]
+             "run a JavaScript package manager for it. A front end whose dependencies "
+             "still carry an advisory after raising them is left out. The terminal UI "
+             "is not built: `hermes --tui` and the dashboard's Chat tab, which runs it, "
+             "are not available.", ""]
     bumped = moved + bump(root)
     if bumped:
         notes += ["Raised npm packages:", *bumped, ""]
 
     bundled = []
+    remaining = audit(root)
     for name, (ws, dirname) in FRONTENDS.items():
         shutil.rmtree(root / "hermes_cli" / dirname, ignore_errors=True)
         out = build(root, name)
-        remaining = audit(root, ws)
         inside = bundled_flagged(root, name, remaining)
         if inside:
             shutil.rmtree(out, ignore_errors=True)
@@ -469,17 +549,14 @@ def main() -> int:
             continue
         size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file()) / 1e6
         print(f"[frontends] ok   {name} → hermes_cli/{dirname} ({size:.1f} MB)")
-        notes.append(f"- {name}: included (no package in its bundle has an npm audit advisory)")
+        notes.append(f"- {name}: included (no package in its bundle has a pnpm audit advisory)")
         if remaining:
             notes.append(f"  - in its dependency tree but not in the bundle, so not in the wheel: "
                          f"{', '.join(f'{p} ' + '/'.join(f['installed']) for p, f in sorted(remaining.items()))}")
         bundled.append(name)
 
     # Build and test tools left unfixed: reported — they are not in the wheel.
-    tools = {}
-    for ws, _ in FRONTENDS.values():
-        runtime = audit(root, ws)
-        tools.update({p: f for p, f in audit(root, ws, dev=True).items() if p not in runtime})
+    tools = {p: f for p, f in audit(root, dev=True).items() if p not in remaining}
     notes.append("- build and test tools (not in the wheel): " + (
         "no advisories" if not tools else "advisories remain in " + ", ".join(
             f"{p} {', '.join(f['installed'])}" for p, f in sorted(tools.items()))))

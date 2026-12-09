@@ -21,7 +21,7 @@ committed here**. The default branch, `horo`, holds only the tooling:
 |---|---|
 | `overlay/horo_overlay.py` | Packaging changes applied to an upstream checkout |
 | `overlay/security_bump.py` | Raises direct dependencies that have a published vulnerability fix |
-| `overlay/build_frontends.py` | Prebuilds the dashboard into the package (the TUI up to v0.21.5; needs Node 26); raises npm packages with a published fix, and leaves out a front end that still carries an advisory |
+| `overlay/build_frontends.py` | Prebuilds the dashboard into the package (the TUI up to v0.21.5); needs Node 26 and, from upstream v0.23.1, runs the pnpm upstream pins. Older tags build with the tooling on the `horo-v0.23` branch; raises npm packages with a published fix, and leaves out a front end that still carries an advisory |
 | `overlay/sbom.py` | CycloneDX SBOM (Python dependencies and every npm package compiled into the bundles) and third-party notices; embeds the SBOM in the wheel |
 | `overlay/verify_wheel.py` | Installs the wheel into a clean venv and checks it works |
 | `overlay/audit.py` | Checks the Linux / Python 3.12 dependency set against OSV |
@@ -94,12 +94,12 @@ One-time setup (repository settings and PyPI):
 ## Running locally
 
 ```bash
-git clone --depth 1 --branch v2026.9.24 https://github.com/NousResearch/hermes-agent.git upstream
-python overlay/horo_overlay.py upstream 0.21.5
+git clone --depth 1 --branch v1.0.0 https://github.com/NousResearch/hermes-agent.git upstream
+python overlay/horo_overlay.py upstream 1.0.0
 python overlay/security_bump.py upstream --notes release-notes.md
-HORO_NPM="npx -y npm@11.21.0" python overlay/build_frontends.py upstream --notes release-notes.md
+python overlay/build_frontends.py upstream --notes release-notes.md   # Node 26; fetches upstream's pnpm with npx
 (cd upstream && uv build --wheel --out-dir ../dist)
-python overlay/verify_wheel.py dist/horo_next-0.21.5-py3-none-any.whl 3.12 0.21.5
+python overlay/verify_wheel.py dist/horo_next-1.0.0-py3-none-any.whl 3.12 1.0.0 dashboard
 ```
 
 Requires `packaging` and a uv new enough for upstream's lockfile; set

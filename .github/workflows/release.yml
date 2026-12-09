@@ -49,10 +49,11 @@ jobs:
 
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
 
-      # Builds the dashboard (and, up to v0.21.5, the TUI) into the wheel, so the
-      # target machine never runs npm for them. Upstream's package.json engines, enforced by its
-      # .npmrc engine-strict: >=26 since v0.22 (v0.21.5 also accepts >=26).
-      # A front end still carrying an npm advisory after raising is left out.
+      # Builds the dashboard into the wheel, so the target machine never runs a
+      # JavaScript package manager for it. Upstream's engines: node >=26, pnpm
+      # ^12 (since v0.23.1 a pnpm workspace; build_frontends.py runs the pnpm
+      # pinned in upstream's pm/lock.json through npx). A front end still
+      # carrying an advisory after raising is left out.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 26
@@ -85,10 +86,7 @@ jobs:
             > "../requirements-${{ inputs.version }}-hashes.txt"
 
       - name: Prebuild the dashboard
-        # npm 11: npm 10 (bundled with Node 22) crashes re-locking this
-        # monorepo after a pin moves. Upstream's engines allow >=11.17.
         env:
-          HORO_NPM: npx -y npm@11.21.0
           SONATYPE_GUIDE_TOKEN: ${{ secrets.SONATYPE_GUIDE_TOKEN }}
         run: uv run python overlay/build_frontends.py upstream --notes release-notes.md
 

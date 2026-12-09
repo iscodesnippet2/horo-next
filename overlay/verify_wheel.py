@@ -180,11 +180,14 @@ print("JSON" + json.dumps(out))
     # Upstream's update takes a HERMES_HOME backup before anything else; that is
     # the side effect being guarded. Log files are excluded because every full
     # CLI start opens agent.log/errors.log, whichever subcommand runs — they say
-    # nothing about what update did. Anything else new is a failure.
+    # nothing about what update did. Since v1.0 every command also lays out the
+    # HERMES_HOME skeleton (SOUL.md, cron/, hooks/, caches) first; it is laid out
+    # here before measuring. Anything else new is a failure.
     def state(root: Path) -> set[str]:
         return {str(p.relative_to(root)) for p in root.rglob("*")
                 if p.suffix != ".log" and "logs" not in p.relative_to(root).parts}
 
+    run(str(py), "-c", "from hermes_cli.config import ensure_hermes_home; ensure_hermes_home()")
     before = state(home)
     r = run(str(hermes), "update")
     after = state(home)

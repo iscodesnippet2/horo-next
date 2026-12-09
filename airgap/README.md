@@ -81,6 +81,9 @@ pip install "horo-next[web,mcp,acp,mattermost]"
 - **SQLite 3.51.3 or newer** (or 3.50.7 / 3.44.6) lets Hermes use WAL; with an
   older one it logs a warning and falls back to a slower journal mode. Check
   with `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`.
+- **Default plugins** (from 1.0): upstream installs catalog plugins Nous marks
+  as default (such as the Hermes Mobile connector) from GitHub. With
+  `allow_lazy_installs: false` (above) nothing is fetched.
 - **No terminal UI.** `hermes --tui` and the dashboard's Chat tab (which runs
   it) are not shipped; `hermes` starts the classic CLI. node is not needed.
 

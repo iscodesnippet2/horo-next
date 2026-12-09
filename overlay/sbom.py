@@ -103,13 +103,68 @@ def tui_modules(root: Path) -> set[str]:
     return out
 
 
+def pnpm_lock(root: Path) -> dict[tuple[str, str], dict]:
+    """{(name, version): {"integrity": …, "tarball": …}} from the `packages:`
+    section of pnpm-lock.yaml (lockfile v9), read line by line: the keys are
+    `name@version`, quoted when scoped, and each carries a `resolution:`."""
+    text = (root / "pnpm-lock.yaml").read_text(encoding="utf-8")
+    out: dict[tuple[str, str], dict] = {}
+    section, key = None, None
+    for line in text.splitlines():
+        if line and not line.startswith(" "):
+            section = line.rstrip(":")
+            continue
+        if section != "packages":
+            continue
+        m = re.fullmatch(r"  (['\"]?)(.+?)\1:", line)
+        if m:
+            spec = m.group(2)
+            at = spec.rfind("@")
+            key = (spec[:at], spec[at + 1:]) if at > 0 else None
+            if key:
+                out[key] = {}
+            continue
+        r = re.match(r"    resolution: \{(.*)\}", line)
+        if r and key:
+            for k in ("integrity", "tarball"):
+                v = re.search(rf"{k}: ([^,}}\s]+)", r.group(1))
+                if v:
+                    out[key][k] = v.group(1)
+    return out
+
+
 def npm_purl(name: str, version: str) -> str:
     # purl spec: the scope's "@" is percent-encoded, its "/" is a separator.
     return f"pkg:npm/%40{name[1:]}@{version}" if name.startswith("@") else f"pkg:npm/{name}@{version}"
 
 
 def npm_components(root: Path, bundled: dict[str, set[str]]) -> tuple[list[dict], list[tuple[str, str, Path | None, str]]]:
-    lock = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    npm_lock = root / "package-lock.json"
+    if npm_lock.is_file():
+        lock = json.loads(npm_lock.read_text(encoding="utf-8"))["packages"]
+    else:
+        # pnpm (upstream v0.23.1+): a bundled module's directory is
+        # node_modules/.pnpm/<id>/node_modules/<name>; its own package.json
+        # names it, and the lock adds what the registry served.
+        plock = pnpm_lock(root)
+        lock = {}
+        for dirs in bundled.values():
+            for d in dirs:
+                pj = root / d / "package.json"
+                if not pj.is_file() or "/.pnpm/" not in f"/{d}":
+                    continue
+                meta = json.loads(pj.read_text(encoding="utf-8"))
+                res = plock.get((meta.get("name"), meta.get("version")))
+                if res is None:
+                    continue
+                lic = meta.get("license")
+                if isinstance(lic, dict):
+                    lic = lic.get("type")
+                name, version = meta["name"], meta["version"]
+                lock[d] = {"name": name, "version": version, "license": lic if isinstance(lic, str) else None,
+                           "integrity": res.get("integrity", ""),
+                           "resolved": res.get("tarball") or
+                           f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"}
     where: dict[str, set[str]] = {}
     for frontend, dirs in bundled.items():
         for d in dirs:
@@ -147,7 +202,7 @@ def npm_components(root: Path, bundled: dict[str, set[str]]) -> tuple[list[dict]
         notices.append((f"{name}@{version}", lic or "UNKNOWN", lic_files[0] if lic_files else None,
                         ", ".join(sorted(fronts))))
     if missing:
-        die(f"bundled modules with no package-lock entry: {missing[:5]}")
+        die(f"bundled modules with no lock entry: {missing[:5]}")
     return list(comps.values()), notices
 
 

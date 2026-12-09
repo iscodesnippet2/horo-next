@@ -31,10 +31,11 @@ these fails:
   OSS Index API), which is what a Sonatype-filtered mirror judges by. Direct dependencies with a published
   fix are raised to it; transitive ones are raised in the lock. Anything left
   holds the release.
-- **Bundled JavaScript.** The dashboard and terminal UI are compiled from
-  upstream's locked npm dependencies (`npm ci --ignore-scripts`). npm packages
-  with a published fix are raised; a front end that still carries an advisory
-  is left out of the wheel.
+- **Bundled JavaScript.** The dashboard is compiled from upstream's locked
+  dependencies (`pnpm install --frozen-lockfile --ignore-scripts`, with the
+  pnpm upstream pins; `npm ci` before v1.0). npm packages with a published
+  fix are raised; a front end that still carries an advisory is left out of
+  the wheel. The terminal UI is not shipped since 0.23.
 - **Only extras usable on an air-gapped network are provided** (allowlist in
   `overlay/horo_overlay.py`), so nothing ships or is audited for a cloud
   service the target cannot reach.
@@ -47,7 +48,8 @@ these fails:
   `exclude-newer` (14 days through v0.21.5, 3 days since v0.22). A security fix
   still inside it is let through by name, up to that fix's own upload time — as
   upstream does by hand — and the release notes list each exception. npm:
-  14 days (upstream's `min-release-age`); fixes wait it out.
+  14 days (upstream's pnpm `minimumReleaseAge`, npm's `min-release-age`
+  before v1.0); fixes wait it out.
 - **The wheel is installed and exercised** in clean environments on every
   supported Python before it is published.
 
