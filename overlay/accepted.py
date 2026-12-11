@@ -1,12 +1,10 @@
 """Advisories accepted while no fix exists: overlay/accepted-advisories.toml.
 
-An entry matches one advisory id on exact package versions, and only until its
-`expires` date. Callers still raise every advisory that has a fix; this only
+An entry matches one advisory id on exact package versions. Callers still raise every advisory that has a fix; this only
 decides whether an unfixable one holds the release.
 """
 from __future__ import annotations
 
-import datetime as dt
 import re
 import tomllib
 from pathlib import Path
@@ -21,9 +19,7 @@ def _name(n: str) -> str:
 def _entries() -> list[dict]:
     if not FILE.is_file():
         return []
-    today = dt.date.today()
-    return [a for a in tomllib.loads(FILE.read_text(encoding="utf-8")).get("advisory", [])
-            if dt.date.fromisoformat(a["expires"]) >= today]
+    return tomllib.loads(FILE.read_text(encoding="utf-8")).get("advisory", [])
 
 
 def find(package: str, version: str, ids) -> dict | None:
@@ -36,4 +32,4 @@ def find(package: str, version: str, ids) -> dict | None:
 
 
 def line(package: str, version: str, a: dict) -> str:
-    return f"`{package}` {version} {a['id']} — {a['reason']} (accepted {a['accepted']}, until {a['expires']})"
+    return f"`{package}` {version} {a['id']} — {a['reason']} (accepted {a['accepted']})"

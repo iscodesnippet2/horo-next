@@ -243,7 +243,7 @@ for raw in specs:
             a = accepted.find(name, str(current), aliases.get(vid, {vid}))
             if a:
                 accepted_lines.append(accepted.line(req.name, str(current), a))
-                print(f"[security] ACCEPTED {req.name}=={current} {vid}: no fix; accepted until {a['expires']}")
+                print(f"[security] ACCEPTED {req.name}=={current} {vid}: no fix; accepted")
             else:
                 unfixed.append(vid)
         if unfixed:

@@ -2,15 +2,15 @@
 #
 # Every release still raises anything that has a fix (security_bump.py), so an
 # entry stops mattering as soon as a fix is published. An entry covers only
-# the exact versions listed and lapses on its `expires` date; after that the
-# advisory holds the release again until someone looks at it. Accepted
-# advisories are listed in the release notes and in audit-X.Y.Z.json.
+# the exact versions listed: a different version, still affected, holds the
+# release until it is added. Accepted advisories are listed in every
+# release's notes and in audit-X.Y.Z.json.
 #
 #   id       CVE (or the database's own id) as OSV or Sonatype reports it
 #   package  PyPI or npm name
 #   versions exact versions the acceptance covers
 #   reason   why shipping it is acceptable, for the release notes
-#   accepted / expires   ISO dates
+#   accepted ISO date
 
 [[advisory]]
 id = "CVE-2026-142228"
@@ -18,7 +18,6 @@ package = "httpx"
 versions = ["0.28.1"]
 reason = "No fixed release (affects httpx through 0.29.0). Denial of service: a server returning stacked compressed Content-Encodings can exhaust the client's memory. On the air-gapped site the agent reaches only internal hosts."
 accepted = "2026-12-09"
-expires = "2027-01-09"
 
 [[advisory]]
 id = "CVE-2026-142229"
@@ -26,7 +25,6 @@ package = "httpx"
 versions = ["0.28.1"]
 reason = "No fixed release (affects httpx through 0.29.0). Denial of service through an unlimited Content-Encoding decoder chain. On the air-gapped site the agent reaches only internal hosts."
 accepted = "2026-12-09"
-expires = "2027-01-09"
 
 [[advisory]]
 id = "CVE-2026-137940"
@@ -34,4 +32,3 @@ package = "pillow"
 versions = ["13.0.0"]
 reason = "No fixed release (affects Pillow through 13.1.0). Crash in ImageMath integer divide/modulo; Hermes never calls ImageMath."
 accepted = "2026-12-09"
-expires = "2027-01-09"

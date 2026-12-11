@@ -94,7 +94,7 @@ for (n, v), ids in sorted(hits.items()):
         seen.add(cve)
         # No fix published and accepted for this version (overlay/accepted-advisories.toml).
         a = accepted.find(n, v, {vid, cve})
-        parts.append(f"{cve} {sev}" + (f" (accepted until {a['expires']}: {a['reason']})" if a else ""))
+        parts.append(f"{cve} {sev}" + (f" (accepted: {a['reason']})" if a else ""))
         findings.append({"package": n, "version": v, "id": vid, "cve": cve, "severity": sev,
                          **({"accepted": a} if a else {})})
         if not a:

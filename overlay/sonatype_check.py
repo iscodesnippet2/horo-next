@@ -80,7 +80,7 @@ def main() -> int:
              + (f", {len({f['purl'] for f in findings} - {f['purl'] for f in held})} with accepted ones only"
                 if len(held) < len(findings) else "")]
     for f in sorted(findings, key=lambda x: (x["purl"], x["cve"])):
-        acc = f" — accepted until {f['accepted']['expires']}: {f['accepted']['reason']}" if "accepted" in f else ""
+        acc = f" — accepted: {f['accepted']['reason']}" if "accepted" in f else ""
         lines.append(f"  - {f['purl']}: {f['cve']} (CVSS {f['cvss']}) {f['title'][:90]}{acc}")
     print("\n".join(lines))
     if a.notes:
