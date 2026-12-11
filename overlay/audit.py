@@ -35,6 +35,9 @@ from pathlib import Path
 
 from packaging.markers import Marker
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import accepted  # noqa: E402
+
 TARGET = {"python_version": "3.12", "python_full_version": "3.12.0", "sys_platform": "linux",
           "platform_system": "Linux", "platform_machine": "x86_64", "os_name": "posix",
           "implementation_name": "cpython", "platform_python_implementation": "CPython", "extra": ""}
@@ -81,8 +84,7 @@ def describe(vid: str) -> tuple[str, str]:
     return sev, cve
 
 
-lines = [f"{label}: {len(pkgs)} packages on Linux / Python 3.12, {len(hits)} with known advisories"]
-findings = []
+findings, body, held = [], [], set()
 for (n, v), ids in sorted(hits.items()):
     seen, parts = set(), []
     for vid in ids:
@@ -90,9 +92,17 @@ for (n, v), ids in sorted(hits.items()):
         if cve in seen:
             continue
         seen.add(cve)
-        parts.append(f"{cve} {sev}")
-        findings.append({"package": n, "version": v, "id": vid, "cve": cve, "severity": sev})
-    lines.append(f"  - {n}=={v}: {', '.join(parts)}")
+        # No fix published and accepted for this version (overlay/accepted-advisories.toml).
+        a = accepted.find(n, v, {vid, cve})
+        parts.append(f"{cve} {sev}" + (f" (accepted until {a['expires']}: {a['reason']})" if a else ""))
+        findings.append({"package": n, "version": v, "id": vid, "cve": cve, "severity": sev,
+                         **({"accepted": a} if a else {})})
+        if not a:
+            held.add((n, v))
+    body.append(f"  - {n}=={v}: {', '.join(parts)}")
+lines = [f"{label}: {len(pkgs)} packages on Linux / Python 3.12, {len(held)} with known advisories"
+         + (f", {len(hits) - len(held)} with accepted ones only" if len(hits) > len(held) else "")] + body
+hits = held
 
 if report:
     data = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else {"audits": []}

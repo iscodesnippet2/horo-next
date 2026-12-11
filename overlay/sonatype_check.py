@@ -24,11 +24,13 @@ import argparse
 import datetime as dt
 import json
 import sys
+import urllib.parse
 from pathlib import Path
 
 from packaging.markers import Marker
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import accepted  # noqa: E402
 import sonatype  # noqa: E402
 
 TARGET = {"python_version": "3.12", "python_full_version": "3.12.0", "sys_platform": "linux",
@@ -63,14 +65,23 @@ def main() -> int:
     findings = []
     for purl, vulns in results.items():
         for v in vulns:
-            findings.append({"purl": purl, "id": v.get("id"), "cve": v.get("cve") or v.get("id"),
-                             "title": v.get("title", ""), "cvss": v.get("cvssScore"),
-                             "reference": v.get("reference")})
+            f = {"purl": purl, "id": v.get("id"), "cve": v.get("cve") or v.get("id"),
+                 "title": v.get("title", ""), "cvss": v.get("cvssScore"),
+                 "reference": v.get("reference")}
+            name, _, ver = urllib.parse.unquote(purl).split("/", 1)[1].rpartition("@")
+            ok = accepted.find(name, ver, {f["id"], f["cve"]}) if v is not sonatype.NOT_RETURNED else None
+            if ok:
+                f["accepted"] = ok
+            findings.append(f)
+    held = [f for f in findings if "accepted" not in f]
     py = sum(p.startswith("pkg:pypi/") for p in purls)
     lines = [f"Sonatype (OSS Index API): {len(purls)} components on Linux / Python 3.12 "
-             f"({py} Python, {len(purls) - py} bundled npm), {len({f['purl'] for f in findings})} with known advisories"]
+             f"({py} Python, {len(purls) - py} bundled npm), {len({f['purl'] for f in held})} with known advisories"
+             + (f", {len({f['purl'] for f in findings} - {f['purl'] for f in held})} with accepted ones only"
+                if len(held) < len(findings) else "")]
     for f in sorted(findings, key=lambda x: (x["purl"], x["cve"])):
-        lines.append(f"  - {f['purl']}: {f['cve']} (CVSS {f['cvss']}) {f['title'][:90]}")
+        acc = f" — accepted until {f['accepted']['expires']}: {f['accepted']['reason']}" if "accepted" in f else ""
+        lines.append(f"  - {f['purl']}: {f['cve']} (CVSS {f['cvss']}) {f['title'][:90]}{acc}")
     print("\n".join(lines))
     if a.notes:
         with a.notes.open("a", encoding="utf-8") as fh:
@@ -85,10 +96,10 @@ def main() -> int:
             "target": {"os": "Linux", "python": "3.12", "implementation": "CPython"},
             "packages": [{"purl": p} for p in purls],
             "advisories": findings,
-            "result": "fail" if findings else "pass",
+            "result": "fail" if held else "pass",
         })
         a.json.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
-    if findings and a.fail:
+    if held and a.fail:
         sys.exit("[sonatype] known advisories in Sonatype's data — release held")
     return 0
 

@@ -36,6 +36,11 @@ these fails:
   pnpm upstream pins; `npm ci` before v1.0). npm packages with a published
   fix are raised; a front end that still carries an advisory is left out of
   the wheel. The terminal UI is not shipped since 0.23.
+- **Advisories with no fix anywhere** are the one exception: one listed in
+  `overlay/accepted-advisories.toml` — by id, for exact versions, with the
+  reason and an expiry date — does not hold the release. It is listed in the
+  release notes and marked `accepted` in `audit-X.Y.Z.json`. A fix, once
+  published, is raised as usual; an expired entry holds the release again.
 - **Only extras usable on an air-gapped network are provided** (allowlist in
   `overlay/horo_overlay.py`), so nothing ships or is audited for a cloud
   service the target cannot reach.

@@ -51,6 +51,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import accepted  # noqa: E402
 import sonatype  # noqa: E402
 
 ROOT = Path(sys.argv[1]).resolve()
@@ -206,7 +207,7 @@ for raw in specs:
             pinned[sonatype.pypi_purl(canonicalize_name(req.name), spec.version)] = None
 sona = sonatype.report(list(pinned)) if sonatype.available() else {}
 
-changes, held = [], []
+changes, held, accepted_lines = [], [], []
 seen = set()
 for raw in specs:
     req = Requirement(raw)
@@ -227,14 +228,29 @@ for raw in specs:
                     if x is not sonatype.NOT_RETURNED]
         if not vulns and not sona_ids:
             continue
+        aliases = {v["id"]: {v["id"], *v.get("aliases", [])} for v in vulns}
         if sona_ids:
             fix = fix_for(name, str(current))
             fixes = [(v["id"], fix) for v in vulns] + [(i, fix) for i in sona_ids]
         else:
             fixes = [(v["id"], nearest_fix(v, name, current)) for v in vulns]
-        unfixed = [vid for vid, fx in fixes if fx is None]
+        # No fix published: holds the release unless overlay/accepted-advisories.toml
+        # accepts it for this exact version.
+        unfixed = []
+        for vid, fx in fixes:
+            if fx is not None:
+                continue
+            a = accepted.find(name, str(current), aliases.get(vid, {vid}))
+            if a:
+                accepted_lines.append(accepted.line(req.name, str(current), a))
+                print(f"[security] ACCEPTED {req.name}=={current} {vid}: no fix; accepted until {a['expires']}")
+            else:
+                unfixed.append(vid)
         if unfixed:
             held.append(f"{req.name}{spec}: no fixed version for {', '.join(unfixed)}")
+            continue
+        fixes = [(vid, fx) for vid, fx in fixes if fx is not None]
+        if not fixes:
             continue
         target = max(fx for _, fx in fixes)
         if not req.specifier.contains(str(target)) and spec.operator == ">=":
@@ -376,6 +392,11 @@ if not held:
                     continue
                 if n in still:
                     fix = fix_for(n, after[n])
+                    acc = [accepted.find(n, after[n], {i}) for i in still[n]]
+                    if fix is None and all(acc):
+                        accepted_lines += [accepted.line(n, after[n], a) for a in acc]
+                        print(f"[security] ACCEPTED transitive {n}=={after[n]}: no fix")
+                        continue
                     why = ("no fixed version published" if fix is None else
                            f"fix {fix} is excluded by another requirement's version cap")
                     lingering.append(f"`{n}` {after[n]} — {why}")
@@ -399,6 +420,9 @@ if NOTES:
         lines += ["", f"Cooldown exceptions (upstream's {cooldown_days()}-day uv cooldown hid these fixes; "
                       "each admits releases only up to the fix itself):", ""]
         lines += [f"- {e}" for e in exceptions]
+    if accepted_lines:
+        lines += ["", "Accepted without a fix (no fixed release exists; overlay/accepted-advisories.toml):", ""]
+        lines += [f"- {t}" for t in dict.fromkeys(accepted_lines)]
     if lingering:
         lines += ["", "Still carrying advisories — release held:", ""]
         lines += [f"- {t}" for t in lingering]
