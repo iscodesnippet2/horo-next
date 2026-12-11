@@ -269,6 +269,16 @@ print("MM", bool(e and e.check_fn()))
         check("<title>" in page and asset == "200", "`hermes dashboard` serves the UI without npm",
               f"script {asset or 'not loaded'}" if page else log.read_text()[-300:])
 
+    # Since v1.0 CLI starts spawn detached children in their own session (the
+    # default-plugin installer, a background gateway) that outlive the command
+    # and keep writing under HERMES_HOME. Stop whatever still runs from this
+    # test's directory — only processes whose command line names it — so the
+    # directory can be removed.
+    for sig in ("TERM", "KILL"):
+        if subprocess.run(["pkill", f"-{sig}", "-f", str(tmp)]).returncode != 0:
+            break
+        time.sleep(3)
+
 if failures:
     sys.exit(f"[verify] Python {PYV}: {len(failures)} check(s) failed")
 print(f"[verify] Python {PYV}: all checks passed")
