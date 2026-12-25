@@ -298,7 +298,7 @@ def nearest_fix(name: str, installed: str, ranges: list[str],
         published = dt.datetime.fromisoformat(when.replace("Z", "+00:00"))
         (waiting if published > cutoff else ready).append((ver, published))
     purl = lambda v: sonatype.npm_purl(name, v)  # noqa: E731
-    pick = (lambda vs: sonatype.first_clean(purl, vs[:20])) if check_sonatype else (lambda vs: vs[0] if vs else None)
+    pick = (lambda vs: sonatype.first_clean(purl, vs)) if check_sonatype else (lambda vs: vs[0] if vs else None)
     fix = pick([v for v, _ in ready])
     if fix:
         return fix, ""

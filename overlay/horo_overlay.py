@@ -237,6 +237,35 @@ if (ROOT / "hermes_cli" / "plugins_admission.py").exists():
 else:
     ok("hermes_cli/plugins_admission.py: absent (before v0.23): selection is a plain config write")
 
+# ── 2d. Dashboard plugin routes under a raised fastapi ───────────────────
+# security_bump raises [web]'s fastapi past CVE-2026-155328 (fixed in 0.163.2;
+# v1.1.1 pins 0.133.1). There include_router() adds one entry without a `path`
+# instead of copying each route, and the dashboard finds a plugin's mounted
+# API by that path: it saw none, and a request for an unknown path under
+# /api/plugins/<name>/ mounted the plugin again without end. Give the entry
+# the prefix it serves. With older fastapi every route has a path: no change.
+_dash = ROOT / "hermes_cli" / "web_server_dashboard.py"
+if _dash.is_file() and "_plugin_api_mounted" in _dash.read_text(encoding="utf-8"):
+    edit("hermes_cli/web_server_dashboard.py",
+         '''        app.include_router(
+            router,
+            prefix=f"/api/plugins/{plugin['name']}",
+            dependencies=[Depends(_plugin_route_secret_scope)],
+        )
+''',
+         '''        before = len(app.router.routes)
+        app.include_router(
+            router,
+            prefix=f"/api/plugins/{plugin['name']}",
+            dependencies=[Depends(_plugin_route_secret_scope)],
+        )
+        for entry in app.router.routes[before:]:  # horo-next: newer fastapi keeps the router as one entry
+            if getattr(entry, "path", None) is None:
+                entry.path = f"/api/plugins/{plugin['name']}/"
+''')
+else:
+    ok("hermes_cli/web_server_dashboard.py: no hot-mounted plugin API: nothing to adapt")
+
 # ── 3. URL dependencies (postcondition) ──────────────────────────────────
 # PyPI rejects any Requires-Dist carrying a URL, extras included. Those
 # packages move to the operator's wheelhouse.
@@ -398,6 +427,12 @@ ok(f"bundled {sum((bundle / n).is_dir() for n in ASSETS)} asset dirs into hermes
 # there; they are .gitignored build output, so its config never packaged them.
 sub_once("pyproject.toml", r'^hermes_cli = \[',
          'hermes_cli = ["_bundled/**/*", "web_dist/**/*", "tui_dist/*", "install-stamp.json", ', "package-data")
+# Upstream lists only plugin.yaml: without their manifest the dashboard never
+# found the bundled plugins (Kanban, Achievements), and the licenses of the
+# third-party ones were left out.
+sub_once("pyproject.toml", r'^plugins = \["\*\*/plugin\.yaml", ',
+         'plugins = ["**/plugin.yaml", "**/dashboard/manifest.json", "**/dashboard/dist/**/*", '
+         '"**/LICENSE", "**/NOTICE", ', "bundled plugins' package data")
 
 # _packaged_dir returned the caller's source-checkout default without checking
 # it exists. From a wheel that default is site-packages/skills — missing — so

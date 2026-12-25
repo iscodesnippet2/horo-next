@@ -244,6 +244,19 @@ print("MM", bool(e and e.check_fn()))
     else:
         r = run("uv", "pip", "install", f"{WHEEL}[web]")
         check(r.returncode == 0, "[web] extra installs", r.stderr[-300:] if r.returncode else "")
+        # A mounted plugin API the dashboard does not recognize is mounted again on
+        # every unknown path, without end (fastapi's route entries changed).
+        r = run(str(py), "-c", """
+from fastapi import FastAPI
+from hermes_cli import web_server as w, web_server_dashboard as d
+app, seen = FastAPI(), {}
+for p in w._get_dashboard_plugins():
+    if p.get("source") == "bundled" and d._mount_one_plugin_api(app, p, {p["name"]}, set()):
+        seen[p["name"]] = d._plugin_api_mounted(app, p["name"])
+print("mounted:", seen)
+raise SystemExit(not (seen and all(seen.values())))
+""")
+        check(r.returncode == 0, "mounted dashboard plugin APIs are recognized", (r.stdout or r.stderr).strip()[-300:])
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
         log = tmp / "dashboard.log"

@@ -108,8 +108,13 @@ def npm_purl(name: str, version: str) -> str:
 
 
 def first_clean(purl_of, candidates: list[str]) -> str | None:
-    """The first candidate version (in the order given) Sonatype reports clean."""
-    if not candidates:
-        return None
-    res = report([purl_of(v) for v in candidates])
-    return next((v for v in candidates if not res.get(purl_of(v))), None)
+    """The first candidate version (in the order given) Sonatype reports clean.
+    Asked in steps, to spend credits only as far as needed — but to the end:
+    fastapi's fix for CVE-2026-155328 was more than 40 releases ahead."""
+    for i in range(0, len(candidates), 40):
+        step = candidates[i:i + 40]
+        res = report([purl_of(v) for v in step])
+        clean = next((v for v in step if not res.get(purl_of(v))), None)
+        if clean:
+            return clean
+    return None

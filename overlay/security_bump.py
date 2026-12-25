@@ -187,7 +187,7 @@ def fix_for(name: str, version: str) -> Version | None:
     # Sonatype gives no fixed version; ask it about the releases after this
     # one (from OSV's fix up, if any) and take the first it reports clean.
     floor = fix or Version(version)
-    cands = [str(r) for r in pypi_releases(name) if r > Version(version) and r >= floor][:40]
+    cands = [str(r) for r in pypi_releases(name) if r > Version(version) and r >= floor]
     clean = sonatype.first_clean(lambda x: sonatype.pypi_purl(name, x), cands)
     return Version(clean) if clean else None
 
