@@ -135,14 +135,15 @@ else:
     ok("pyproject.toml: project URLs")
 
 # ── 2b. Version and install stamp ────────────────────────────────────────
-# Since v0.21.6 upstream declares version 0.0.0 and reads its identity from
-# install-stamp.json, which each packager (Docker, Nix, desktop) writes. This
+# Since v0.21.6 upstream's pyproject version is not the release's (0.0.0; 1.0.6
+# in v1.1.1) and it reads its identity from install-stamp.json, which each packager (Docker, Nix, desktop) writes. This
 # is one more packager. Its distribution names the steward: a tree without a
 # checkout is sealed, and `hermes update` refuses with that steward's message
 # instead of updating it in place.
 STAMP_DISTRIBUTION = DIST_NAME
-if re.search(r'^version = "0\.0\.0"$', PP.read_text(encoding="utf-8"), re.M):
-    sub_once("pyproject.toml", r'^version = "0\.0\.0"$', f'version = "{EXPECTED_VERSION}"', "version")
+_paths = ROOT / "pm" / "paths.py"
+if _paths.is_file() and "install-stamp.json" in _paths.read_text(encoding="utf-8"):
+    sub_once("pyproject.toml", r'^version = "[^"]+"$', f'version = "{EXPECTED_VERSION}"', "version")
     import datetime as _dt
     import json as _json
     import subprocess as _sp
@@ -198,6 +199,18 @@ if re.search(r'^version = "0\.0\.0"$', PP.read_text(encoding="utf-8"), re.M):
 # compare-and-swap — and the venv is left to pip, which installed the plugin
 # and its dependencies.
 if (ROOT / "hermes_cli" / "plugins_admission.py").exists():
+    # Since v1.1 a home without config.yaml needs its first contents, stamped,
+    # from the caller: what pm.client.sync_venv does before it asks PM.
+    _fresh = "created_config" in (ROOT / "pm" / "publication.py").read_text(encoding="utf-8")
+    _create, _pass, _notify = ("", "", "") if not _fresh else ('''
+            created, notices = {}, []
+            if not (home / "config.yaml").exists():
+                from hermes_cli.config_version_stamp import stamp_new_config
+                stamp_new_config(home, created, pinned_out=notices)''',
+        ''' "created_config": created,''', '''
+            for note in notices:
+                from hermes_cli.left_core_migration import defer_startup_notice
+                defer_startup_notice(note, home=home)''')
     edit("hermes_cli/plugins_admission.py",
          '''    home = Path(active_plugins_dir).parent if active_plugins_dir is not None else get_hermes_home()
     try:
@@ -207,15 +220,15 @@ if (ROOT / "hermes_cli" / "plugins_admission.py").exists():
     if not (_pm_paths.repo_root() / "uv.lock").is_file():  # horo-next: pip owns this environment
         from pm.filesystem import durable_write_bytes, read_bytes_or_none
         from pm.publication import PluginSelection
-        try:
+        try:''' + _create + '''
             proposal = PluginSelection({
                 "home": str(home.resolve()), "enabled": sorted(candidate_enabled),
                 "disabled": sorted(candidate_disabled), "extra_dirs": [str(Path(d).resolve()) for d in extra_dirs],
-                "settled": sorted(settled), "expected_config": expected_config,
+                "settled": sorted(settled), "expected_config": expected_config,''' + _pass + '''
             })
             if read_bytes_or_none(proposal.path) != proposal.previous:
                 raise ValueError("plugin configuration changed while preparing publication; retry")
-            durable_write_bytes(proposal.path, proposal.proposed)
+            durable_write_bytes(proposal.path, proposal.proposed)''' + _notify + '''
         except Exception as exc:
             raise AdmissionRefused(str(exc)) from exc
         return
@@ -283,28 +296,37 @@ PP.write_text(text, encoding="utf-8")
 
 # ── 4b. browser-harness, vendored ────────────────────────────────────────
 # browser_exec, upstream's only browser tool since v0.23.0, runs on
-# browser-harness, a core dependency that pins pillow==12.3.0. Upstream
-# needs Pillow 13 for its advisories and gets there with a uv override;
-# pip has none, so the published metadata would not resolve. The harness
-# ships inside the wheel instead, from the release upstream pins (hash-
+# browser-harness, a core dependency that pins one exact Pillow: 12.3.0 up to
+# harness 0.1.13, while upstream needs Pillow 13 for its advisories and gets
+# there with a uv override. pip has none, so the published metadata would not
+# resolve. 0.1.16 pins 13.0.0, which agrees for now but would again block the
+# next Pillow security fix. The harness ships inside the wheel instead, from the release upstream pins (hash-
 # checked), and its other requirements become ours. Its Pillow use (open,
 # convert, draw) is what upstream already runs on 13.
 #
-# Its telemetry, opt-out and sent to PostHog, is switched off: Hermes already
+# Its telemetry, opt-out and sent to PostHog, is switched off — and with it
+# the agent's run reports and feedback (report.py, since 0.1.14), which are
+# sent only while telemetry.is_enabled(). Hermes already
 # sets ANONYMIZED_TELEMETRY=false when it starts the harness, and the target
 # has no route out.
-BH_VERSION = "0.1.13"
-BH_WHEEL = ("https://files.pythonhosted.org/packages/4a/bd/f166cf9a465eff436048d25851ab28b0d798af02b56998127a4165227fc4/"
-            f"browser_harness-{BH_VERSION}-py3-none-any.whl")
-BH_SHA256 = "2491459e4bfc0ee8aea22dc6c4680fc0f791b7ba553446323c50d2883449d769"
+BH_RELEASES = {  # reviewed releases: version → (files.pythonhosted.org directory, wheel SHA-256)
+    "0.1.13": ("4a/bd/f166cf9a465eff436048d25851ab28b0d798af02b56998127a4165227fc4",
+               "2491459e4bfc0ee8aea22dc6c4680fc0f791b7ba553446323c50d2883449d769"),
+    "0.1.16": ("d5/d9/3aea21d0ade254dfebdc93f0200b20599fd782048d0b1fae67c99ef24409",
+               "60a7b4212bcb5ffaf5d269fb6a05688e53076046e1b023e1beb3873f90ede418"),
+}
 vendored: list[dict] = []  # → horo-build.json, read by sbom.py
 text = PP.read_text(encoding="utf-8")
 bh_line = re.search(r'^\s*"browser-harness==([^";]+)",[^\n]*\n', text, re.M)
 if not bh_line:
     ok("pyproject.toml: no browser-harness dependency (before v0.23): nothing to vendor")
-elif bh_line.group(1) != BH_VERSION:
-    fail(f"pyproject.toml: upstream pins browser-harness {bh_line.group(1)}, vendoring is for {BH_VERSION}")
+elif bh_line.group(1) not in BH_RELEASES:
+    fail(f"pyproject.toml: upstream pins browser-harness {bh_line.group(1)}, reviewed: {', '.join(BH_RELEASES)}")
 else:
+    BH_VERSION = bh_line.group(1)
+    BH_WHEEL = (f"https://files.pythonhosted.org/packages/{BH_RELEASES[BH_VERSION][0]}/"
+                f"browser_harness-{BH_VERSION}-py3-none-any.whl")
+    BH_SHA256 = BH_RELEASES[BH_VERSION][1]
     import hashlib
     import io
     import urllib.request
@@ -339,12 +361,12 @@ else:
         vendored.append({"name": "browser-harness", "version": BH_VERSION, "license": "MIT",
                          "url": BH_WHEEL, "sha256": BH_SHA256, "path": "browser_harness",
                          "requires": reqs,
-                         "patches": ["pillow==12.3.0 requirement replaced by the core Pillow pin",
+                         "patches": ["exact pillow requirement replaced by the core Pillow pin",
                                      "telemetry.is_enabled() returns False",
                                      "admin._latest_release_tag() returns None (no PyPI version check)"]})
         edit("browser_harness/telemetry.py",
-             "def is_enabled() -> bool:\n    if _env_disabled():",
-             "def is_enabled() -> bool:\n    return False  # horo-next: never sent from a horo-next install\n    if _env_disabled():")
+             "def is_enabled() -> bool:\n",
+             "def is_enabled() -> bool:\n    return False  # horo-next: never sent from a horo-next install\n")
         # Its daily PyPI version check: this copy is updated with horo-next.
         edit("browser_harness/admin.py",
              '    """Return latest PyPI version, or None. Cached for 24h to avoid hammering PyPI."""\n',
@@ -479,7 +501,7 @@ if foreign:
 # pip has no overrides: what upstream forces with [tool.uv] must already hold
 # in the published requirements, or `pip install horo-next` cannot resolve.
 if any(canonicalize_name(Requirement(r).name) == "browser-harness" for r in all_reqs):
-    fail("browser-harness is still a requirement (its pillow==12.3.0 pin cannot resolve under pip)")
+    fail("browser-harness is still a requirement (its exact pillow pin can conflict under pip)")
 
 spec = SpecifierSet(project.get("requires-python", ""))
 lo = f"{MIN_PYTHON[0]}.{MIN_PYTHON[1]}"

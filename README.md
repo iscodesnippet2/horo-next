@@ -94,12 +94,12 @@ One-time setup (repository settings and PyPI):
 ## Running locally
 
 ```bash
-git clone --depth 1 --branch v1.0.0 https://github.com/NousResearch/hermes-agent.git upstream
-python overlay/horo_overlay.py upstream 1.0.0
+git clone --depth 1 --branch v1.1.1 https://github.com/NousResearch/hermes-agent.git upstream
+python overlay/horo_overlay.py upstream 1.1.1
 python overlay/security_bump.py upstream --notes release-notes.md
 python overlay/build_frontends.py upstream --notes release-notes.md   # Node 26; fetches upstream's pnpm with npx
 (cd upstream && uv build --wheel --out-dir ../dist)
-python overlay/verify_wheel.py dist/horo_next-1.0.0-py3-none-any.whl 3.12 1.0.0 dashboard
+python overlay/verify_wheel.py dist/horo_next-1.1.1-py3-none-any.whl 3.12 1.1.1 dashboard
 ```
 
 Requires `packaging` and a uv new enough for upstream's lockfile; set

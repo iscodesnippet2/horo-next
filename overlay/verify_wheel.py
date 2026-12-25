@@ -132,6 +132,13 @@ try:
     import browser_harness.helpers, browser_harness.telemetry as bt
     from tools.browser_use_cli import browser_exec_available
     out["bh"] = [Path(browser_harness.__file__).parent.parent == base, browser_exec_available(), bt.is_enabled()]
+    # Run reports and feedback (harness 0.1.14+) must be blocked by the same switch,
+    # also with Hermes's ANONYMIZED_TELEMETRY=false out of the picture.
+    try:
+        from browser_harness import report
+        out["bh"][2] = out["bh"][2] or report._blocked() is None
+    except ImportError:
+        pass
 except ImportError as e:
     out["bh"] = repr(e)
 print("JSON" + json.dumps(out))
