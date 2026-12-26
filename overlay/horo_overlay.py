@@ -426,7 +426,7 @@ ok(f"bundled {sum((bundle / n).is_dir() for n in ASSETS)} asset dirs into hermes
 # build_frontends.py before the wheel is built. Upstream already looks for them
 # there; they are .gitignored build output, so its config never packaged them.
 sub_once("pyproject.toml", r'^hermes_cli = \[',
-         'hermes_cli = ["_bundled/**/*", "web_dist/**/*", "tui_dist/*", "install-stamp.json", ', "package-data")
+         'hermes_cli = ["_bundled/**/*", "web_dist/**/*", "tui_dist/**/*", "install-stamp.json", ', "package-data")
 # Upstream lists only plugin.yaml: without their manifest the dashboard never
 # found the bundled plugins (Kanban, Achievements), and the licenses of the
 # third-party ones were left out.

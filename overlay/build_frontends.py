@@ -1,14 +1,16 @@
-"""Build the dashboard front end into the package before the wheel.
+"""Build the dashboard and TUI front ends into the package before the wheel.
 
     python overlay/build_frontends.py <upstream-checkout> [--notes FILE]
 
-The dashboard is a TypeScript project. A source install builds it on the
-user's machine the first time it is used; a wheel has no source to build from,
-so `hermes dashboard` would exit. Upstream already looks for a prebuilt copy
-in hermes_cli/web_dist/ — where its own Nix and Docker builds put it.
+Both are TypeScript projects. A source install builds them on the user's
+machine the first time they are used; a wheel has no source to build from, so
+`hermes dashboard` and `hermes --tui` would exit. Upstream already looks for a
+prebuilt copy in hermes_cli/web_dist/ and hermes_cli/tui_dist/ — where its own
+Nix and Docker builds put them.
 
 The result is that the air-gapped machine never runs a JavaScript package
-manager: the dashboard needs nothing but the [web] extra.
+manager: the dashboard needs nothing but the [web] extra, the TUI only a node
+binary.
 
 Since v0.23.1 upstream's monorepo is a pnpm workspace (pnpm-lock.yaml,
 pnpm-workspace.yaml) and refuses npm outright. Older tags, on npm, are built
@@ -31,7 +33,7 @@ tools build them — are installed, audited and raised. The Desktop app's and
 the test suite's dependencies never reach the wheel.
 
 pnpm runs with --ignore-scripts: install scripts are where npm-registry
-supply-chain attacks execute, and the dashboard build needs none.
+supply-chain attacks execute, and neither build needs one.
 
 Writes the bundled front ends to horo-build.json ("frontends") so the verify
 step checks each one is present — and each dropped one absent.
@@ -54,18 +56,22 @@ import sbom  # noqa: E402
 import sonatype  # noqa: E402
 
 # name in horo-build.json → (pnpm workspace directory, packaged directory)
-# The TUI ("tui": ("ui-tui", "tui_dist")) is not built: the site uses the
-# classic CLI and horo-webui, never `hermes --tui` or the dashboard's Chat tab
-# (which runs the TUI). Leaving it out drops its npm tree from every audit.
-FRONTENDS = {"dashboard": ("web", "web_dist")}
+FRONTENDS = {"dashboard": ("web", "web_dist"), "tui": ("ui-tui", "tui_dist")}
 # Upstream's pnpm-workspace.yaml: minimumReleaseAge 20160 minutes. A fix newer
 # than that is reported, not taken (pnpm would refuse to lock it anyway).
 COOLDOWN_DAYS = 14
-# Moves past a major line with no fix, each checked by hand. Sonatype flags
-# undici 6.29.1, the last 6.x (CVE-2026-84947). The TUI imports only its
-# WebSocket, as a fallback for runtimes without a global one; 7.x exports the
-# same class. (manifest, package, major it leaves, version)
-MAJOR_MOVES = [("ui-tui/package.json", "undici", 6, "7.30.1")]
+# The TUI passes undici's WebSocket as the fallback for a Node without a global
+# one; Node has had one since 22 and upstream requires 26. undici draws
+# advisories often (6.29.1, which v1.1.1 pins, has four), so it is taken out:
+# from the source and the manifest, then re-locked. (file, exact line)
+UNDICI_LINES = [
+    ("ui-tui/src/gatewayClient.ts", "import { WebSocket as UndiciWebSocket } from 'undici'\n"),
+    ("ui-tui/src/gatewayClient.ts", "      fallbackWebSocket: UndiciWebSocket as unknown as typeof WebSocket,\n"),
+]
+# The Python scripts the TUI runs, looked up in scripts/ beside entry.js.
+# gateway_bootstrap.py connects it to its gateway: without it the TUI draws its
+# screen and retries forever.
+TUI_HELPERS = ("gateway_bootstrap.py", "clipboard_image.py")
 # `npm view` only, to list release dates: it reads the registry and builds no
 # dependency tree, which upstream's .npmrc refuses.
 NPM = shlex.split(os.environ.get("HORO_NPM", "npm"))
@@ -382,27 +388,25 @@ def pin(root: Path, name: str, major: int, version: str, allow_new: bool) -> str
     return f"new override {name}@^{major}"
 
 
-def move_majors(root: Path) -> list[str]:
-    """Apply MAJOR_MOVES to the manifests and re-lock. Fails closed on a pin
-    that is not the one checked, so a new upstream release is looked at again."""
-    notes = []
-    built = set(built_dirs(root))
-    for rel, name, major, version in MAJOR_MOVES:
-        if rel.rsplit("/", 1)[0] not in built:
-            continue
-        pj = root / rel
-        d = json.loads(pj.read_text(encoding="utf-8"))
-        old = d["dependencies"].get(name)
-        if major_of(old or "") != major:
-            sys.exit(f"[frontends] {rel}: expected {name} {major}.x, found {old}")
-        d["dependencies"][name] = version
-        pj.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
-        # Upstream's `name@^N` override for the new major must agree.
-        set_override(root, None, name, major_of(version), version)
-        notes.append(f"- {name} {old} → {version} in {rel}: major raise, no fixed release in {major}.x")
-    if notes:
-        run([*PNPM, "install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], root)
-    return notes
+def drop_undici(root: Path) -> list[str]:
+    """Take undici out of the TUI (see UNDICI_LINES) and re-lock. Fails closed
+    when upstream's source is not the one checked."""
+    for rel, line in UNDICI_LINES:
+        f = root / rel
+        text = f.read_text(encoding="utf-8")
+        if text.count(line) != 1:
+            sys.exit(f"[frontends] {rel}: expected one line {line.strip()!r}")
+        f.write_text(text.replace(line, ""), encoding="utf-8")
+    left = [str(p.relative_to(root)) for p in (root / "ui-tui" / "src").rglob("*.ts*")
+            if "__tests__" not in p.parts and re.search(r"""['"]undici['"]""", p.read_text(encoding="utf-8"))]
+    if left:
+        sys.exit(f"[frontends] undici is also used in {left}")
+    pj = root / "ui-tui" / "package.json"
+    d = json.loads(pj.read_text(encoding="utf-8"))
+    old = d["dependencies"].pop("undici")
+    pj.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+    run([*PNPM, "install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], root)
+    return [f"- undici {old} removed from the TUI: it uses Node's own WebSocket"]
 
 
 def bump(root: Path) -> list[str]:
@@ -492,6 +496,9 @@ def build(root: Path, name: str) -> Path:
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
     shutil.copy2(entry, out / "entry.js")
+    (out / "scripts").mkdir()
+    for helper in TUI_HELPERS:
+        shutil.copy2(entry.parent / "scripts" / helper, out / "scripts" / helper)
     # The bundle is an ES module; node decides that from the nearest
     # package.json. Upstream's Nix build ships ui-tui/package.json beside it
     # for the same reason. Only the field node reads is kept.
@@ -522,14 +529,14 @@ def main() -> int:
     if not shutil.which(PNPM[0]) or not shutil.which("node"):
         sys.exit("[frontends] node and pnpm (or npx) are required")
 
-    moved = move_majors(root)
+    moved = drop_undici(root)
     install(root, locked=True)
     notes = ["", "## Front ends", "",
-             "The dashboard is prebuilt into the wheel; the target machine does not "
-             "run a JavaScript package manager for it. A front end whose dependencies "
-             "still carry an advisory after raising them is left out. The terminal UI "
-             "is not built: `hermes --tui` and the dashboard's Chat tab, which runs it, "
-             "are not available.", ""]
+             "The dashboard and the terminal UI are prebuilt into the wheel; the target "
+             "machine does not run a JavaScript package manager for them. A front end whose "
+             "dependencies still carry an advisory after raising them is left out. "
+             "`hermes --tui` and the dashboard's Chat tab, which runs it, need Node 26: "
+             "set HERMES_NODE to its `node` binary.", ""]
     bumped = moved + bump(root)
     if bumped:
         notes += ["Raised npm packages:", *bumped, ""]

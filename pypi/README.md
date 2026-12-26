@@ -16,7 +16,7 @@ The command is `hermes` and the data directory is `~/.hermes`, as upstream. Do n
 Packaging only. Product behaviour is upstream's.
 
 - Bundled skills and locales are packaged inside the wheel.
-- The web dashboard is prebuilt into the wheel, so it never runs `npm` on your machine. `hermes dashboard` needs `pip install "horo-next[web]"`. Up to 0.21 the terminal UI is prebuilt too (`hermes --tui` needs a `node` binary on `PATH`); from 0.23 it is not shipped, so `hermes --tui` and the dashboard's Chat tab are unavailable — use the classic CLI (`hermes`).
+- The web dashboard is prebuilt into the wheel, so it never runs `npm` on your machine. `hermes dashboard` needs `pip install "horo-next[web]"`. The terminal UI is prebuilt too, since 1.1.1.1: `hermes --tui` and the dashboard's Chat tab need Node 26, which is not included — set `HERMES_NODE` to its `node` binary, or Hermes looks for a copy it manages itself and may try to download one. From 0.23 to 1.1.1 the terminal UI is not shipped. The classic CLI (`hermes`) needs no Node.
 - `hermes update` points to `pip install -U horo-next`.
 - Direct dependencies with a published vulnerability fix are raised to the fixed version. Each release notes which.
 - Python 3.11 is kept supported; the upper bound follows each upstream release.

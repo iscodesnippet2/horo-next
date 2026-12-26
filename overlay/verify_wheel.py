@@ -18,15 +18,22 @@ to the checkout and nothing touches a real ~/.hermes.
 """
 from __future__ import annotations
 
+import fcntl
+import http.server
 import json
 import os
+import pty
 import re
+import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import threading
 import time
 import urllib.request
 import zipfile
@@ -44,6 +51,103 @@ def check(cond: bool, label: str, detail: str = "") -> None:
         failures.append(label)
 
 
+REPLY = "PONG7391OK"
+
+
+class Model(http.server.BaseHTTPRequestHandler):
+    """An OpenAI-compatible endpoint that answers REPLY to everything."""
+    asked: list[str] = []
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, kind: str, body: bytes) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.send("application/json", json.dumps(
+            {"object": "list", "data": [{"id": "test-model", "object": "model", "context_length": 200000}]}).encode())
+
+    def do_POST(self):
+        text = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        Model.asked.append(text)
+        base = {"id": "x", "created": 1, "model": "test-model"}
+        if not json.loads(text or "{}").get("stream"):
+            return self.send("application/json", json.dumps({
+                **base, "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": REPLY}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode())
+        chunks = [json.dumps({**base, "object": "chat.completion.chunk",
+                              "choices": [{"index": 0, "delta": delta, "finish_reason": end}]})
+                  for delta, end in (({"role": "assistant", "content": REPLY}, None), ({}, "stop"))]
+        self.send("text/event-stream", "".join(f"data: {c}\n\n" for c in [*chunks, "[DONE]"]).encode())
+
+
+def tui_chat(hermes: Path, tmp: Path, env: dict) -> tuple[bool, str]:
+    """Run `hermes --tui` in a pseudo-terminal, send one message, wait for the reply."""
+    node = shutil.which("node")
+    if not node:
+        return False, "no node on PATH to run it with"
+    home = tmp / "tui-home"
+    home.mkdir()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (home / "config.yaml").write_text(json.dumps({  # JSON is YAML
+        "model": {"provider": "custom", "default": "test-model", "api_key": "x",
+                  "base_url": f"http://127.0.0.1:{server.server_port}/v1"},
+        # The first-run question, answered "No thanks".
+        "telemetry": {"shared_metrics": {"enabled": False, "send": False, "offer_version": 2}}}))
+    env = {**env, "HERMES_HOME": str(home), "HERMES_NODE": node, "TERM": "xterm-256color",
+           "HERMES_GATEWAY_LOCK_DIR": str(tmp / "tui-locks"), "XDG_STATE_HOME": str(tmp / "tui-state")}
+    env.pop("NO_COLOR", None)
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(home)
+        os.execve(str(hermes), [str(hermes), "--tui"], env)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 120, 0, 0))
+    out, message, sent_at, start = b"", "say pong", 0.0, time.time()
+    try:
+        while time.time() - start < 150:
+            if select.select([fd], [], [], 0.2)[0]:
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    break
+                out += data
+                # It asks the terminal what it is and reads no keys until answered.
+                if b"\x1b[c" in data:
+                    os.write(fd, b"\x1b[?62;22c")
+                if b"\x1b[>0q" in data:
+                    os.write(fd, b"\x1bP>|xterm(390)\x1b\\")
+            # The session line is drawn once the gateway answered.
+            if not sent_at and b"Session: " in out:
+                time.sleep(3)
+                for key in message:
+                    os.write(fd, key.encode())
+                    time.sleep(0.05)
+                time.sleep(0.5)
+                os.write(fd, b"\r")
+                sent_at = time.time()
+            if REPLY.encode() in out:
+                break
+    finally:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        server.shutdown()
+    asked = any(message in text for text in Model.asked)
+    if REPLY.encode() in out and asked:
+        return True, f"reply after {time.time() - start:.0f}s"
+    shown = re.sub(rb"\x1b(\[[0-9;?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", b" ", out).decode("utf-8", "replace")
+    return False, (f"gateway {'reached' if sent_at else 'not reached'}, message "
+                   f"{'sent to the model' if asked else 'not sent'}: {' '.join(shown.split())[-400:]}")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     venv, home, cwd = tmp / "venv", tmp / "home", tmp / "elsewhere"
@@ -54,6 +158,13 @@ with tempfile.TemporaryDirectory() as tmp:
            # this the test attaches to, or is refused by, Hermes the user runs.
            "HERMES_GATEWAY_LOCK_DIR": str(tmp / "host-state"), "XDG_STATE_HOME": str(tmp / "state")}
     env.pop("PYTHONPATH", None)
+    # On macOS a gateway is started through launchd, in the account of whoever
+    # runs this. Refused here, it starts as a plain child, stopped at the end.
+    stubs = tmp / "stubs"
+    stubs.mkdir()
+    (stubs / "launchctl").write_text("#!/bin/sh\nexit 125\n")
+    (stubs / "launchctl").chmod(0o755)
+    env["PATH"] = f"{stubs}{os.pathsep}{env['PATH']}"
 
     def run(*cmd, **kw):
         return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=600, **kw)
@@ -235,6 +346,13 @@ print("MM", bool(e and e.check_fn()))
 """)
     check("MM True" in r.stdout, "Mattermost adapter registers and its requirements are met",
           r.stderr[-300:] if "MM True" not in r.stdout else "")
+
+    # The TUI drawing its screen proves nothing: without the helper scripts
+    # beside entry.js it does, and never reaches its gateway. So: one message,
+    # typed into a terminal, answered by a stand-in model server.
+    if "tui" in FRONTENDS:
+        ok, detail = tui_chat(hermes, tmp, env)
+        check(ok, "`hermes --tui` holds a conversation", detail)
 
     # From a source checkout `hermes dashboard` builds the front end with npm
     # first; from a wheel there is no source, so without the prebuilt copy it
